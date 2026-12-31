@@ -65,3 +65,14 @@ def load_recent(cwd: str, limit: int = 50) -> list[HistoryItem]:
         except Exception:
             continue
     return out
+
+
+def model_history(history, cwd: str) -> str:
+    """Opt in to event categories only. No raw text, paths, timestamps or tool output."""
+    if os.environ.get("MATRIXSH_SHARE_HISTORY") != "1":
+        return ""
+    labels = {"user": "request", "assistant": "suggestion", "exec": "execution"}
+    return " / ".join(
+        labels[item.kind] for item in history.load(cwd, limit=12)
+        if isinstance(item.kind, str) and item.kind in labels
+    )

@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, Literal, Optional
 
 from ..config import Settings
-from ..history import HistoryItem, append_history, load_recent
+from ..history import HistoryItem, append_history, load_recent, model_history
 from ..llm import MatrixLLM, UnauthorizedError
 from ..safety import denylist_match, is_command_not_found, looks_like_natural_language
 from ..shell import ExecResult, detect_default_mode, execute, handle_cd, list_files, os_name
@@ -208,10 +208,7 @@ class LLMTools:
         """Get AI suggestion for shell command."""
         llm = self._get_llm()
         files = self._shell.list_files(cwd)
-        recent = self._history.load(cwd, limit=12)
-        history_context = "\n".join(
-            [f"{h.kind}: {h.text}" for h in recent if getattr(h, "kind", "") in ("user", "assistant")]
-        )
+        history_context = model_history(self._history, cwd)
 
         suggestion = llm.suggest(
             model=self._settings.model,
