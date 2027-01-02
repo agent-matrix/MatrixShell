@@ -171,7 +171,9 @@ class MatrixLLM:
         try:
             obj = json.loads(content)
             explanation = str(obj.get("explanation", "")).strip()
-            command = str(obj.get("command", "")).strip()
+            command = obj.get("command", "")
+            if not isinstance(command, str) or any(c in command for c in "\r\n\x00"):
+                raise ValueError("Expected one command")
             risk = obj.get("risk", "medium")
             if risk not in ("low", "medium", "high"):
                 risk = "medium"
@@ -260,8 +262,12 @@ EXAMPLE (shell command):
         try:
             obj = json.loads(content)
             explanation = str(obj.get("explanation", "")).strip()
-            use_tools = bool(obj.get("use_tools", False))
-            command = str(obj.get("command", "")).strip()
+            use_tools = obj.get("use_tools", False)
+            if type(use_tools) is not bool or (not use_tools and obj.get("tool_calls")):
+                raise ValueError("Conflicting tool selection")
+            command = obj.get("command", "")
+            if not isinstance(command, str) or any(c in command for c in "\r\n\x00"):
+                raise ValueError("Expected one command")
             risk = obj.get("risk", "low")
 
             if risk not in ("low", "medium", "high"):
