@@ -41,13 +41,13 @@ from .gateway import (
 from .install import run_install
 from .llm import UnauthorizedError
 from .pair import get_pair_info, submit_pair_code
-from .safety import is_no, is_yes
+from .assistant import Review, review_suggestion
+from .history import model_history
 from .shell import detect_default_mode, os_name, prompt_string
 from .terminal import TerminalInput
-from .tool_ui import ToolExecutionUI, show_tool_discovery
+from .tool_ui import show_tool_discovery
 
 console = Console()
-tool_ui = ToolExecutionUI(console)
 
 # Environment variable to detect nested MatrixShell sessions
 _MATRIXSH_ACTIVE_ENV = "MATRIXSH_ACTIVE"
@@ -343,7 +343,7 @@ def main() -> None:
                 "[bold]Tips[/bold]\n"
                 " - Type normal commands as usual.\n"
                 " - Natural language queries trigger AI suggestions.\n"
-                " - Plugin tools are used automatically when appropriate.\n"
+                " - Assistant actions require an exact local review.\n"
                 " - Use /exit to quit.",
                 title="matrixsh",
             )
@@ -353,6 +353,7 @@ def main() -> None:
     if plugin_tools:
         show_tool_discovery(console, tool_broker)
 
+    review = Review()
     cwd = os.getcwd()
 
     # Initialize terminal with history and completion
@@ -371,6 +372,9 @@ def main() -> None:
             if user_input is None:
                 console.print("\n[cyan]Bye.[/cyan]")
                 return
+            if any(c in user_input for c in "\r\n\x00"):
+                console.print("Enter one line at a time.")
+                continue
             user_input = user_input.strip()
         except (EOFError, KeyboardInterrupt):
             console.print("\n[cyan]Bye.[/cyan]")
@@ -459,19 +463,19 @@ def main() -> None:
                 )
             continue
 
-        # Record user input in history
+        # Select previous event types before appending the current question.
+        history_context = model_history(tools.history, cwd)
         tools.history.append(cwd, "user", user_input)
-
-        # Gather context
         files = tools.shell.list_files(cwd)
-        recent = tools.history.load(cwd, limit=12)
-        history_context = "\n".join(
-            [f"{h.kind}: {h.text}" for h in recent if h.kind in ("user", "assistant")]
-        )
 
         # Prepare available tools for the LLM
         available_tools_for_llm = []
         if plugin_tools:
+            available_tools_for_llm.append({
+                "namespace": "core", "name": "shell_list_files",
+                "description": "Review a local directory listing. Takes no arguments.",
+                "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
+            })
             for pt in plugin_tools:
                 available_tools_for_llm.append({
                     "namespace": pt.namespace,
@@ -517,86 +521,8 @@ def main() -> None:
             console.print(f"[red]MatrixLLM error:[/red] {e}")
             continue
 
-        # Handle tool-aware suggestion
-        if hasattr(suggestion, 'use_tools') and suggestion.use_tools and suggestion.tool_calls:
-            # Tool execution flow
-            tools.history.append(cwd, "assistant", suggestion.explanation)
-            console.print(Panel(suggestion.explanation, title="MatrixLLM", border_style="cyan"))
-
-            # Show which tools will be used
-            console.print("[bold]Will use tools:[/bold]")
-            for tc in suggestion.tool_calls:
-                console.print(f"  - {tc.full_name}")
-                if tc.description:
-                    console.print(f"    {tc.description}", style="dim")
-            console.print(f"Risk: [bold]{suggestion.risk}[/bold]\n")
-
-            # Confirmation
-            answer = console.input("Execute tools? (yes/no) ").strip()
-            if is_no(answer) or not is_yes(answer):
-                console.print("[cyan]Cancelled.[/cyan]")
-                continue
-
-            # Execute tools with visual feedback
-            with tool_ui.task_session(user_input[:50]) as session:
-                for tc in suggestion.tool_calls:
-                    with tool_ui.tool_call(tc.tool_name, tc.namespace, tc.description):
-                        try:
-                            result = tool_broker.call_tool(
-                                tc.full_name,
-                                tc.arguments,
-                                skip_policy=True,
-                            )
-                            if result.success:
-                                # Show result
-                                if result.result:
-                                    result_str = str(result.result)
-                                    if len(result_str) > 500:
-                                        result_str = result_str[:500] + "..."
-                                    console.print(Panel(
-                                        result_str,
-                                        title=f"Result: {tc.full_name}",
-                                        border_style="green",
-                                    ))
-                            else:
-                                console.print(f"[red]Tool error:[/red] {result.error}")
-                        except Exception as e:
-                            console.print(f"[red]Tool execution failed:[/red] {e}")
-            continue
-
-        # Regular command suggestion flow
         tools.history.append(cwd, "assistant", suggestion.explanation)
-        console.print(Panel(suggestion.explanation, title="MatrixLLM", border_style="cyan"))
-        console.print("[bold]Suggested command:[/bold]")
-        console.print(suggestion.command)
-        console.print(f"Risk: [bold]{suggestion.risk}[/bold]\n")
-
-        # Safety check (denylist)
-        reason = tools.safety.denylist_match(suggestion.command)
-        if reason:
-            console.print(f"[red]Refusing to execute:[/red] {reason}")
-            console.print("[yellow]You can copy the command manually if you really intend it.[/yellow]")
-            continue
-
-        # Confirmation
-        answer = console.input("Execute it? (yes/no) ").strip()
-        if is_no(answer) or not is_yes(answer):
-            console.print("[cyan]Cancelled.[/cyan]")
-            continue
-
-        # Execute
-        tools.history.append(cwd, "exec", suggestion.command)
-        res = tools.shell.execute_direct(suggestion.command, cwd)
-
-        if res.stdout:
-            console.print(res.stdout, end="")
-        if res.stderr:
-            console.print(res.stderr, end="", style="red")
-
-        if res.code == 0:
-            console.print("[green]Done.[/green]")
-        else:
-            console.print(f"[red]Command failed (exit code {res.code}).[/red]")
+        review_suggestion(console, review, suggestion, lambda: cwd)
 
 
 if __name__ == "__main__":
